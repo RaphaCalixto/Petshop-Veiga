@@ -10,6 +10,8 @@ from typing import Dict, List, Optional
 
 
 DB_FILE = "petshop.db"
+ADM_EMAIL = "adm@petshop.com"
+ADM_SENHA_PADRAO = "admin123"
 
 SERVICOS: Dict[int, Dict[str, object]] = {
     1: {
@@ -71,10 +73,17 @@ def inicializar_banco() -> None:
                 telefone TEXT NOT NULL,
                 endereco TEXT NOT NULL,
                 senha_hash TEXT NOT NULL,
-                criado_em TEXT NOT NULL
+                criado_em TEXT NOT NULL,
+                tipo TEXT NOT NULL DEFAULT 'cliente'
             );
             """
         )
+        colunas_clientes = {
+            row["name"]
+            for row in cursor.execute("PRAGMA table_info(clientes);").fetchall()
+        }
+        if "tipo" not in colunas_clientes:
+            cursor.execute("ALTER TABLE clientes ADD COLUMN tipo TEXT NOT NULL DEFAULT 'cliente';")
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS pets (
@@ -134,6 +143,28 @@ def inicializar_banco() -> None:
             );
             """
         )
+        admin = cursor.execute(
+            "SELECT id FROM clientes WHERE email = ?;",
+            (ADM_EMAIL,),
+        ).fetchone()
+        if admin:
+            cursor.execute("UPDATE clientes SET tipo = 'adm' WHERE id = ?;", (admin["id"],))
+        else:
+            cursor.execute(
+                """
+                INSERT INTO clientes (nome, cpf, email, telefone, endereco, senha_hash, criado_em, tipo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'adm');
+                """,
+                (
+                    "Administrador",
+                    "ADM00000000",
+                    ADM_EMAIL,
+                    "00000000000",
+                    "Pet Shop",
+                    hash_senha(ADM_SENHA_PADRAO),
+                    agora_iso(),
+                ),
+            )
         conn.commit()
 
 
@@ -374,6 +405,18 @@ def listar_pets_db(cliente_id: int) -> List[sqlite3.Row]:
         return conn.execute(
             "SELECT * FROM pets WHERE cliente_id = ? ORDER BY nome;",
             (cliente_id,),
+        ).fetchall()
+
+
+def listar_todos_pets_db() -> List[sqlite3.Row]:
+    with conectar_db() as conn:
+        return conn.execute(
+            """
+            SELECT p.*, c.nome AS cliente_nome, c.email AS cliente_email
+            FROM pets p
+            JOIN clientes c ON c.id = p.cliente_id
+            ORDER BY c.nome, p.nome;
+            """
         ).fetchall()
 
 
@@ -716,6 +759,24 @@ def buscar_ordens(cliente_id: int) -> List[sqlite3.Row]:
     return ordens
 
 
+def buscar_todas_ordens() -> List[sqlite3.Row]:
+    with conectar_db() as conn:
+        ordens = conn.execute(
+            """
+            SELECT o.*, p.nome AS pet_nome, c.nome AS cliente_nome, c.email AS cliente_email
+            FROM ordens_servico o
+            JOIN pets p ON p.id = o.pet_id
+            JOIN clientes c ON c.id = o.cliente_id
+            ORDER BY o.id DESC;
+            """
+        ).fetchall()
+    return ordens
+
+
+def eh_adm(cliente: Optional[sqlite3.Row]) -> bool:
+    return bool(cliente and "tipo" in cliente.keys() and cliente["tipo"] == "adm")
+
+
 def acompanhar_ordens(cliente_id: int) -> None:
     print("\n=== ACOMPANHAR OS/PEDIDOS ===")
     ordens = buscar_ordens(cliente_id)
@@ -990,7 +1051,6 @@ class PetShopApp(tk.Tk):
             try:
                 cliente_id = criar_cliente(nome.get(), cpf.get(), email.get(), telefone.get(), endereco.get(), senha.get())
                 self.cliente = obter_cliente(cliente_id)
-                messagebox.showinfo("Cadastro", "Conta criada com sucesso.", parent=self)
                 self.mostrar_dashboard()
             except ValueError as exc:
                 messagebox.showerror("Cadastro", str(exc), parent=self)
@@ -1009,6 +1069,8 @@ class PetShopApp(tk.Tk):
         sidebar.pack_propagate(False)
         ttk.Label(sidebar, text="Pet Shop", style="Title.TLabel", font=("Segoe UI Semibold", 22)).pack(anchor="w")
         ttk.Label(sidebar, text=f"Ola, {self.cliente['nome'].split()[0]}", style="Hero.TLabel").pack(anchor="w", pady=(8, 26))
+        if eh_adm(self.cliente):
+            ttk.Label(sidebar, text="Painel administrativo", style="Subtitle.TLabel").pack(anchor="w", pady=(0, 14))
         self.resumo = ttk.Label(sidebar, text="", style="Subtitle.TLabel", wraplength=190)
         self.resumo.pack(anchor="w", pady=(12, 24))
         ttk.Button(sidebar, text="Sair", style="Ghost.TButton", command=self.mostrar_login).pack(side="bottom", fill="x")
@@ -1021,13 +1083,18 @@ class PetShopApp(tk.Tk):
         self.aba_servicos = ttk.Frame(self.notebook, padding=18)
         self.aba_pedidos = ttk.Frame(self.notebook, padding=18)
         self.aba_perfil = ttk.Frame(self.notebook, padding=18)
+        self.aba_adm = ttk.Frame(self.notebook, padding=18) if eh_adm(self.cliente) else None
         self.notebook.add(self.aba_pets, text="Pets")
         self.notebook.add(self.aba_servicos, text="Agendar")
         self.notebook.add(self.aba_pedidos, text="Pedidos")
+        if self.aba_adm:
+            self.notebook.add(self.aba_adm, text="ADM")
         self.notebook.add(self.aba_perfil, text="Perfil")
         self._montar_aba_pets()
         self._montar_aba_servicos()
         self._montar_aba_pedidos()
+        if self.aba_adm:
+            self._montar_aba_adm()
         self._montar_aba_perfil()
         self.atualizar_tudo()
 
@@ -1101,6 +1168,59 @@ class PetShopApp(tk.Tk):
         self.detalhe_text = tk.Text(detalhe, relief="flat", bg="#ffffff", fg="#233028", font=("Segoe UI", 10), wrap="word")
         self.detalhe_text.pack(fill="both", expand=True, pady=(12, 0))
 
+    def _montar_aba_adm(self) -> None:
+        if not self.aba_adm:
+            return
+        topo = ttk.Frame(self.aba_adm, style="Panel.TFrame", padding=20)
+        topo.pack(fill="both", expand=True)
+        ttk.Label(topo, text="Todos os agendamentos", style="PanelTitle.TLabel").pack(anchor="w")
+        self.adm_ordens_tree = ttk.Treeview(
+            topo,
+            columns=("cliente", "pet", "data", "valor", "status"),
+            show="tree headings",
+            height=8,
+        )
+        self.adm_ordens_tree.heading("#0", text="OS")
+        for col, rotulo in [
+            ("cliente", "Cliente"),
+            ("pet", "Pet"),
+            ("data", "Data"),
+            ("valor", "Valor"),
+            ("status", "Status"),
+        ]:
+            self.adm_ordens_tree.heading(col, text=rotulo)
+        self.adm_ordens_tree.pack(fill="both", expand=True, pady=(14, 18))
+        self.adm_ordens_tree.bind("<<TreeviewSelect>>", lambda _event: self.mostrar_detalhe_ordem_adm())
+
+        inferior = ttk.Frame(topo, style="Panel.TFrame")
+        inferior.pack(fill="both", expand=True)
+        pets_box = ttk.Frame(inferior, style="Panel.TFrame")
+        pets_box.pack(side="left", fill="both", expand=True, padx=(0, 14))
+        ttk.Label(pets_box, text="Todos os pets", style="PanelTitle.TLabel").pack(anchor="w")
+        self.adm_pets_tree = ttk.Treeview(
+            pets_box,
+            columns=("cliente", "especie", "raca", "idade", "peso"),
+            show="tree headings",
+            height=7,
+        )
+        self.adm_pets_tree.heading("#0", text="Pet")
+        for col, rotulo in [
+            ("cliente", "Cliente"),
+            ("especie", "Especie"),
+            ("raca", "Raca"),
+            ("idade", "Idade"),
+            ("peso", "Peso"),
+        ]:
+            self.adm_pets_tree.heading(col, text=rotulo)
+        self.adm_pets_tree.pack(fill="both", expand=True, pady=(14, 0))
+
+        detalhe = ttk.Frame(inferior, style="Panel.TFrame", width=320)
+        detalhe.pack(side="right", fill="y")
+        detalhe.pack_propagate(False)
+        ttk.Label(detalhe, text="Detalhes da OS", style="PanelTitle.TLabel").pack(anchor="w")
+        self.adm_detalhe_text = tk.Text(detalhe, relief="flat", bg="#ffffff", fg="#233028", font=("Segoe UI", 10), wrap="word")
+        self.adm_detalhe_text.pack(fill="both", expand=True, pady=(12, 0))
+
     def _montar_aba_perfil(self) -> None:
         painel = ttk.Frame(self.aba_perfil, style="Panel.TFrame", padding=24)
         painel.pack(fill="both", expand=True)
@@ -1117,7 +1237,13 @@ class PetShopApp(tk.Tk):
             return
         pets = listar_pets_db(self.cliente["id"])
         ordens = buscar_ordens(self.cliente["id"])
-        self.resumo.configure(text=f"{len(pets)} pets cadastrados\n{len(ordens)} pedidos no historico")
+        if eh_adm(self.cliente):
+            todos_pets = listar_todos_pets_db()
+            todas_ordens = buscar_todas_ordens()
+            self.resumo.configure(text=f"{len(todos_pets)} pets no sistema\n{len(todas_ordens)} agendamentos")
+            self.atualizar_adm(todos_pets, todas_ordens)
+        else:
+            self.resumo.configure(text=f"{len(pets)} pets cadastrados\n{len(ordens)} pedidos no historico")
         self.atualizar_pets(pets)
         self.atualizar_combo_pets(pets)
         self.atualizar_ordens(ordens)
@@ -1135,12 +1261,43 @@ class PetShopApp(tk.Tk):
         self.pet_combo.configure(values=valores)
         if valores and not self.pet_combo.get():
             self.pet_combo.set(valores[0])
+        if not valores:
+            self.pet_combo.set("")
 
     def atualizar_ordens(self, ordens: List[sqlite3.Row]) -> None:
         self.ordens_tree.delete(*self.ordens_tree.get_children())
         for ordem in ordens:
             data = datetime.fromisoformat(ordem["data_agendada"]).strftime("%d/%m/%Y %H:%M")
             self.ordens_tree.insert("", "end", iid=str(ordem["id"]), text=ordem["codigo"], values=(ordem["pet_nome"], data, f"R$ {ordem['valor_total']:.2f}", status_automatico(ordem)))
+
+    def atualizar_adm(self, pets: List[sqlite3.Row], ordens: List[sqlite3.Row]) -> None:
+        if not hasattr(self, "adm_pets_tree") or not hasattr(self, "adm_ordens_tree"):
+            return
+        self.adm_pets_tree.delete(*self.adm_pets_tree.get_children())
+        for pet in pets:
+            self.adm_pets_tree.insert(
+                "",
+                "end",
+                text=pet["nome"],
+                values=(pet["cliente_nome"], pet["especie"], pet["raca"], pet["idade"], f"{pet['peso']:.1f} kg"),
+            )
+
+        self.adm_ordens_tree.delete(*self.adm_ordens_tree.get_children())
+        for ordem in ordens:
+            data = datetime.fromisoformat(ordem["data_agendada"]).strftime("%d/%m/%Y %H:%M")
+            self.adm_ordens_tree.insert(
+                "",
+                "end",
+                iid=str(ordem["id"]),
+                text=ordem["codigo"],
+                values=(
+                    ordem["cliente_nome"],
+                    ordem["pet_nome"],
+                    data,
+                    f"R$ {ordem['valor_total']:.2f}",
+                    status_automatico(ordem),
+                ),
+            )
 
     def atualizar_perfil(self) -> None:
         self.cliente = obter_cliente(self.cliente["id"]) if self.cliente else None
@@ -1178,7 +1335,6 @@ class PetShopApp(tk.Tk):
             for entrada in [self.pet_nome, self.pet_especie, self.pet_raca, self.pet_idade, self.pet_peso, self.pet_alergias, self.pet_obs]:
                 entrada.delete(0, tk.END)
             self.atualizar_tudo()
-            messagebox.showinfo("Pets", "Pet cadastrado com sucesso.", parent=self)
         except ValueError as exc:
             messagebox.showerror("Pets", str(exc), parent=self)
 
@@ -1189,25 +1345,17 @@ class PetShopApp(tk.Tk):
             pet_id = self.pet_combo_map.get(self.pet_combo.get())
             selecionados = [codigo for codigo, var in self.servicos_vars.items() if var.get()]
             data = parse_data_agendada(self.data_entry.get().strip())
-            codigo = criar_ordem_servico(self.cliente["id"], int(pet_id or 0), selecionados, data, self.agenda_obs.get("1.0", tk.END))
+            criar_ordem_servico(self.cliente["id"], int(pet_id or 0), selecionados, data, self.agenda_obs.get("1.0", tk.END))
             for var in self.servicos_vars.values():
                 var.set(False)
             self.agenda_obs.delete("1.0", tk.END)
             self.atualizar_tudo()
             self.notebook.select(self.aba_pedidos)
-            messagebox.showinfo("Agendamento", f"Pedido criado: {codigo}", parent=self)
         except ValueError as exc:
             messagebox.showerror("Agendamento", str(exc), parent=self)
 
-    def mostrar_detalhe_ordem(self) -> None:
-        selecionado = self.ordens_tree.selection()
-        if not selecionado:
-            return
-        ordem_id = int(selecionado[0])
-        ordens = buscar_ordens(self.cliente["id"]) if self.cliente else []
-        ordem = next((item for item in ordens if item["id"] == ordem_id), None)
-        if not ordem:
-            return
+    def texto_detalhe_ordem(self, ordem: sqlite3.Row, incluir_cliente: bool = False) -> str:
+        ordem_id = int(ordem["id"])
         detalhes = buscar_detalhes_ordem(ordem_id)
         linhas = [
             f"OS: {ordem['codigo']}",
@@ -1226,10 +1374,36 @@ class PetShopApp(tk.Tk):
         for evento in detalhes["historico"]:
             quando = datetime.fromisoformat(evento["criado_em"]).strftime("%d/%m/%Y %H:%M")
             linhas.append(f"- {quando} | {evento['status']} | {evento['descricao']}")
+        if incluir_cliente and "cliente_nome" in ordem.keys():
+            linhas.insert(1, f"Cliente: {ordem['cliente_nome']} ({ordem['cliente_email']})")
+        return "\n".join(linhas)
+
+    def mostrar_detalhe_ordem(self) -> None:
+        selecionado = self.ordens_tree.selection()
+        if not selecionado:
+            return
+        ordem_id = int(selecionado[0])
+        ordens = buscar_ordens(self.cliente["id"]) if self.cliente else []
+        ordem = next((item for item in ordens if item["id"] == ordem_id), None)
+        if not ordem:
+            return
         self.detalhe_text.configure(state="normal")
         self.detalhe_text.delete("1.0", tk.END)
-        self.detalhe_text.insert("1.0", "\n".join(linhas))
+        self.detalhe_text.insert("1.0", self.texto_detalhe_ordem(ordem))
         self.detalhe_text.configure(state="disabled")
+
+    def mostrar_detalhe_ordem_adm(self) -> None:
+        selecionado = self.adm_ordens_tree.selection()
+        if not selecionado:
+            return
+        ordem_id = int(selecionado[0])
+        ordem = next((item for item in buscar_todas_ordens() if item["id"] == ordem_id), None)
+        if not ordem:
+            return
+        self.adm_detalhe_text.configure(state="normal")
+        self.adm_detalhe_text.delete("1.0", tk.END)
+        self.adm_detalhe_text.insert("1.0", self.texto_detalhe_ordem(ordem, incluir_cliente=True))
+        self.adm_detalhe_text.configure(state="disabled")
 
     def salvar_perfil(self) -> None:
         if not self.cliente:
@@ -1237,7 +1411,6 @@ class PetShopApp(tk.Tk):
         try:
             atualizar_cliente_gui(self.cliente["id"], self.perfil_telefone.get(), self.perfil_endereco.get(), self.perfil_senha.get())
             self.atualizar_tudo()
-            messagebox.showinfo("Perfil", "Dados atualizados com sucesso.", parent=self)
         except ValueError as exc:
             messagebox.showerror("Perfil", str(exc), parent=self)
 

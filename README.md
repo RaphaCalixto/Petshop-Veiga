@@ -11,6 +11,7 @@ Este projeto e um sistema de Pet Shop em Python com interface visual em Tkinter 
 - Geracao e acompanhamento de OS/pedido.
 - Visualizacao de historico da ordem.
 - Atualizacao de dados do cliente.
+- Painel ADM para visualizar todos os pets e todos os agendamentos.
 
 ## Tecnologias usadas
 
@@ -29,6 +30,13 @@ python sistema.py
 
 Isso abre a interface visual com telas de login, cadastro, pets, agendamento, pedidos e perfil.
 
+Ao iniciar, o sistema tambem cria um usuario administrador padrao:
+
+- Email: `adm@petshop.com`
+- Senha: `admin123`
+
+Ao entrar com esse usuario, a aba `ADM` mostra todos os pets e agendamentos de todos os usuarios.
+
 Para executar o modo terminal antigo:
 
 ```powershell
@@ -45,8 +53,9 @@ O banco e local (arquivo `petshop.db`) e relacional.
 
 1. `clientes`
 - Guarda dados do usuario.
-- Campos principais: `nome`, `cpf`, `email`, `telefone`, `endereco`, `senha_hash`.
+- Campos principais: `nome`, `cpf`, `email`, `telefone`, `endereco`, `senha_hash`, `tipo`.
 - `cpf` e `email` sao unicos.
+- `tipo` diferencia cliente comum (`cliente`) e administrador (`adm`).
 
 2. `pets`
 - Guarda os pets de cada cliente.
@@ -88,7 +97,8 @@ cursor.execute(
         telefone TEXT NOT NULL,
         endereco TEXT NOT NULL,
         senha_hash TEXT NOT NULL,
-        criado_em TEXT NOT NULL
+        criado_em TEXT NOT NULL,
+        tipo TEXT NOT NULL DEFAULT 'cliente'
     );
     """
 )

@@ -97,7 +97,7 @@ def main() -> int:
 
     # Verificações mínimas no banco
     with sistema.conectar_db() as conn:
-        clientes = conn.execute("SELECT COUNT(*) FROM clientes;").fetchone()[0]
+        clientes = conn.execute("SELECT COUNT(*) FROM clientes WHERE tipo = 'cliente';").fetchone()[0]
         pets = conn.execute("SELECT COUNT(*) FROM pets;").fetchone()[0]
         ordens = conn.execute("SELECT COUNT(*) FROM ordens_servico;").fetchone()[0]
         itens = conn.execute("SELECT COUNT(*) FROM ordem_itens;").fetchone()[0]
